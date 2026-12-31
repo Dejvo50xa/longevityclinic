@@ -151,7 +151,7 @@ Jak je scéna postavená (vše jen z balíčku `three` a jeho `examples/jsm`):
   Stíny sledují oblast v záběru a přepočítávají se jen při jejím posunu.
 - **Materiály:** `patch()` vkládá GLSL do `MeshStandardMaterial` — dřevo (kresba
   podle delší osy prkna, suky), kámen s mechem, štěrk, voda, šindel, rozchozená
-  tráva u cest. Žádné obrázkové textury.
+  tráva u cest. Základní barvu dávají fotky povrchů (`surface()`).
 - **Výkon:** po stavbě `bake()` sloučí statické meshe podle materiálu a rodiče
   (skupiny v `roofs` zůstávají kvůli řezu). Vegetace je celá `InstancedMesh`
   a místo pro ni určuje shora vyrenderovaná maska obsazenosti.
@@ -170,6 +170,10 @@ Jak je scéna postavená (vše jen z balíčku `three` a jeho `examples/jsm`):
   úzké pěšiny a skupiny stromů mezi pavilony. Totéž je v `blender/scene_parts.py` — měň obojí.
 - **Postavy** skládá `person()` z kapslí (stoj, chůze, sed, leh, koupel) — jen pro
   měřítko, bez obličejů, ve stylu architektonického modelu.
+- **Stromy a povrchy v 3D mapě:** stromy a keře jsou fotky skenovaných rostlin z mnoha úhlů
+  (`src/impostor.js`), natočené k divákovi; tři nejbližší pohledy se prolínají. Fotky vyrábí
+  `blender/bake_impostors.py` a pro web je zmenší `blender/web_impostors.sh` do `public/sauna-map/`
+  (soubory `-m` jsou pro telefony, `-n` normály pro slunce a sníh). Tamtéž jsou textury dřeva, trávy a kamene.
 - **Vizualizace a 360° pohledy:** tlačítko „Vizualizace" otevře galerii renderů
   z Blenderu (`RENDERS`). Klik na místo v dolní liště otevře jeho 360° fotku
   (`Panorama`, pořadí `PANOS` = pořadí `stops` = `PANORAMAS` v `blender/render.py`).
