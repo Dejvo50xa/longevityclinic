@@ -4,6 +4,7 @@ import math
 import os
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
@@ -40,8 +41,46 @@ def terrain_height(x, z):
     return amp * ((perlin(x * .009, z * .009, 1.7) * .5 + .5) * 16 + perlin(x * .035, z * .035, 4.1) * 3) if amp else 0.
 
 
+RELIEF = {'fn': None}  # eroded ground relief, filled in by erode_ground() once buildings and paths are known
+
+
 def ground_y(x, z):
-    return -.225 + terrain_height(x, z)
+    return -.225 + terrain_height(x, z) + (RELIEF['fn'](x, z) if RELIEF['fn'] else 0.)
+
+
+def erode_ground(arch, L):
+    """Erosion noise on the meadow and forest floor: shallow hollows and rills, level again next to paths, decks and water."""
+    from erosion import Sampler, carve, gullies
+    x0, x1, z0, z1, step = -90., 148., -110., 90., .5
+    xs, zs = np.arange(x0, x1 + step, step), np.arange(z0, z1 + step, step)
+    base = np.array([[perlin(x * .045, z * .045, 7.3) * 1.9 + perlin(x * .16, z * .16, 2.6) * .35 for x in xs] for z in zs])
+    h = carve(gullies(base, step, 7., .09, 3, 5.), step, 4, .03)
+    h = (h - h.mean()) * .16
+    kd_pts = [(ax + (bx - ax) * t, az + (bz - az) * t, w / 2) for ax, az, bx, bz, w, _ in L['paths'] for t in (0, .5)]
+    for o in arch:
+        mw = o.matrix_world
+        seen = set()
+        for v in o.data.vertices:
+            q = mw @ v.co
+            key = (round(q.x * 2), round(q.y * 2))
+            if q.z < 1.2 and key not in seen:
+                seen.add(key)
+                kd_pts.append((q.x, -q.y, 0.))
+    kd_pts += [(px, pz, .4) for (px, _, pz), _ in L['boulders']]
+    kd_pts += [(POOL[0] + 6.3 * cos(a / 8), POOL[1] + 4.6 * sin(a / 8), .3) for a in range(51)]
+    kd = KDTree(len(kd_pts))
+    for i, (x, z, _) in enumerate(kd_pts):
+        kd.insert((x, z, 0), i)
+    kd.balance()
+    for j, z in enumerate(zs):
+        for i, x in enumerate(xs):
+            _, idx, d = kd.find((x, z, 0))
+            px, pz = (x - POND['x']) / POND['rx'], (z - POND['z']) / POND['rz']
+            keep = smooth(.5, 4., d - kd_pts[idx][2]) * smooth(1.3, 2., math.hypot(px, pz)) * smooth(1.4, 3.2, stream_dist(x, z))
+            keep *= smooth(0, 8, min(x - x0, x1 - x, z - z0, z1 - z))
+            h[j, i] *= keep
+    RELIEF['fn'] = Sampler(h, x0, z0, step)
+    print('ground relief', round(float(h.min()), 3), round(float(h.max()), 3))
 
 
 def carved_y(x, z):
@@ -183,6 +222,8 @@ def finnish_sauna(B, L):
     for j in range(2):
         B.box(5.9, .17, .05, 'wood', 0, 2.87 + j * .17, 1.97)
     B.push(trs(-.25, 3.04, .1, rx=-math.atan(.0889)))
+    for i in range(21):  # boarded ceiling under the steel roof
+        B.box(5.62, .02, .172, 'saunaWood', .25, -.1, -1.86 + i * .18)
     B.box(7.2, .16, 5.5, 'metalRoof', 0, 0, 0)
     for i in range(15):
         B.box(.035, .05, 5.5, 'metalRoof', -3.5 + i * .5, .1, 0)
@@ -194,13 +235,13 @@ def finnish_sauna(B, L):
     B.cyl(.04, .04, 2.9, 'steel', 3.25, 1.45, -2.72, 8)
     for z, y in ((-1.15, .88), (-.45, .48)):
         for j in range(5):
-            B.box(4.6, .09, .105, 'wood', -.35, y, z + j * .115)
+            B.box(4.6, .09, .105, 'saunaWood', -.35, y, z + j * .115)
         for x in (-2.25, 1.55):
             B.box(.09, y, .48, 'charred', x, y / 2, z + .23)
     for j in range(3):
-        B.box(4.6, .105, .065, 'wood', -.35, 1.18 + j * .16, -1.81)
+        B.box(4.6, .105, .065, 'saunaWood', -.35, 1.18 + j * .16, -1.81)
     B.box(4.45, .022, .025, 'led', -.35, .78, -1.35)
-    B.box(.34, .1, .14, 'wood', -2.3, 1.0, -1.3, rx=-.4)
+    B.box(.34, .1, .14, 'saunaWood', -2.3, 1.0, -1.3, rx=-.4)
     # Stove: steel body, glowing firebox facing the glass, open cage of sauna stones, flue through the roof.
     B.box(.54, .6, .48, 'steel', 1.9, .43, .55)
     for dx, dz in ((-.22, -.18), (.22, -.18), (-.22, .18), (.22, .18)):
@@ -212,8 +253,21 @@ def finnish_sauna(B, L):
     for s in (-1, 1):
         B.box(.5, .025, .025, 'steel', 1.9, 1.22, .55 + s * .2)
         B.box(.025, .025, .42, 'steel', 1.9 + s * .24, 1.22, .55)
-    for _ in range(46):
-        L['stones'].append((world_point(B, 1.9 + (rng.random() - .5) * .42, .74 + rng.random() * .42, .55 + (rng.random() - .5) * .34), .55 + rng.random() * .45))
+    # Stones are dropped one by one into the cage and settle on those below, so none of them floats.
+    pile = []
+    for _ in range(150):
+        rad = .034 + rng.random() * .02
+        spots = []
+        for _try in range(24):
+            sx, sz = (rng.random() - .5) * (.46 - 2 * rad), (rng.random() - .5) * (.38 - 2 * rad)
+            sy = max([rad] + [qy + math.sqrt(max(0., ((rad + qr) * .86) ** 2 - (sx - qx) ** 2 - (sz - qz) ** 2))
+                              for qx, qy, qz, qr in pile if math.hypot(sx - qx, sz - qz) < (rad + qr) * .86])
+            spots.append((sy, sx, sz))
+        sy, sx, sz = min(spots)
+        if sy < .5:
+            pile.append((sx, sy, sz, rad))
+    for sx, sy, sz, rad in pile:
+        L['stones'].append((world_point(B, 1.9 + sx, .735 + sy - rad * .3, .55 + sz), rad))
     B.cyl(.075, .075, 3.6, 'steel', 1.9, 2.55, .3, 12)
     B.add(g_cyl(0, .2, .16, 16), 'steel', trs(1.9, 4.5, .3))
     for a in (0, 2.1, 4.2):
@@ -528,7 +582,7 @@ def pool(B, L):
     """Natural swimming pool set into the ground: flush stone rim, a timber deck from the pergola, reeds on the far side."""
     px, pz = POOL
     B.add(flip(g_cyl(1, .9, 1.3, 128, open_=True)), 'coping', trs(px, -.84, pz, s=(5.72, 1, 4.02)))
-    B.add(g_circle(1, 96), 'paving', trs(px, -1.48, pz, rx=-pi / 2, s=(5.2, 3.65, 1)))
+    B.add(g_circle(1, 96), 'poolBed', trs(px, -1.48, pz, rx=-pi / 2, s=(5.2, 3.65, 1)))
     B.add(g_cyl(1, .92, 1.16, 128), 'poolWater', trs(px, POOL_LEVEL - .58, pz, s=(5.68, 1, 3.98)), coll='Water')
     for i in range(56):
         a = i / 56 * TAU
@@ -619,10 +673,14 @@ def build_paths(B, L):
     segs = []
     L['paths'] = segs
 
+    bare = set()  # short connecting stubs get no stone edging: theirs would cross itself at the corners
+
     def curved(pts, width=1.4, skip=None, n=70):
         p = [(v.x, v.z) for v in Curve(pts).points(n)]
         pid = len(L.setdefault('path_list', []))
         L['path_list'].append((p, width))
+        if n < 10:
+            bare.add(pid)
         ribbon(B, p, width, .035 + pid * .002, 'gravel', skip=skip)
         for (x, z), (nx, nz) in zip(p, p[1:]):
             if skip and (skip(x, z) or skip(nx, nz)):
@@ -647,7 +705,7 @@ def build_paths(B, L):
         return any(j != pid and seg_dist(x, z, ax, az, bx, bz) < w / 2 + m for ax, az, bx, bz, w, j in segs)
     for x, z, nx, nz, w, pid in segs:
         ln = math.hypot(nx - x, nz - z)
-        if ln < 1e-3:
+        if ln < 1e-3 or pid in bare:
             continue
         ux, uz = (nx - x) / ln, (nz - z) / ln
         for sd in (-1, 1):
@@ -1055,6 +1113,7 @@ def ground_material():
         N.remove(n)
     out = N.new('ShaderNodeOutputMaterial')
     b = N.new('ShaderNodeBsdfPrincipled')
+    b.inputs['Specular IOR Level'].default_value = .15
     Lk.new(b.outputs[0], out.inputs['Surface'])
     tc = N.new('ShaderNodeTexCoord')
 
@@ -1063,14 +1122,14 @@ def ground_material():
         mp.inputs['Scale'].default_value = (1 / size,) * 3
         Lk.new(tc.outputs['UV'], mp.inputs['Vector'])
         res = []
-        for kind, col in (('diffuse', True), ('nor_gl', False), ('rough', False)):
+        for kind, col in (('diffuse', True), ('nor_gl', False), ('rough', False), ('displacement', False)):
             f = glob.glob(os.path.join(TEX, folder, kind + '.*'))[0]
             t = N.new('ShaderNodeTexImage')
             t.image = image(f, col)
             Lk.new(mp.outputs[0], t.inputs['Vector'])
             res.append(t.outputs[0])
         return res
-    lawn, forest, mud = layer('leafy_grass', 2.2), layer('forest_ground_04', 3.), layer('brown_mud_leaves_01', 2.5)
+    lawn, forest, mud = layer('Grass004', 1.8), layer('forrest_ground_01', 3.2), layer('brown_mud_leaves_01', 2.5)
 
     def attr(name):
         a = N.new('ShaderNodeAttribute')
@@ -1082,10 +1141,10 @@ def ground_material():
     nz.inputs['Detail'].default_value = 3
     geo = N.new('ShaderNodeNewGeometry')
     Lk.new(geo.outputs['Position'], nz.inputs['Vector'])
-    green = N.new('ShaderNodeHueSaturation')  # the scanned lawn is autumnal; bring it back to summer green
-    green.inputs['Hue'].default_value = .535
-    green.inputs['Saturation'].default_value = 1.05
-    green.inputs['Value'].default_value = .92
+    green = N.new('ShaderNodeHueSaturation')
+    green.inputs['Hue'].default_value = .5
+    green.inputs['Saturation'].default_value = .85
+    green.inputs['Value'].default_value = .4
     Lk.new(lawn[0], green.inputs['Color'])
     lawn[0] = green.outputs[0]
     dry = N.new('ShaderNodeHueSaturation')
@@ -1100,9 +1159,14 @@ def ground_material():
     Lk.new(mr.outputs[0], f0)
     Lk.new(lawn[0], a0)
     Lk.new(dry.outputs[0], b0)
-    col, nrm, rgh = c0, lawn[1], lawn[2]
+    _, ff, fa, fb, fc = _mix_rgb(N, Lk, 'MULTIPLY')  # mossier, darker forest floor
+    ff.default_value = 1
+    Lk.new(forest[0], fa)
+    fb.default_value = (.42, .52, .34, 1)
+    forest[0] = fc
+    col, nrm, rgh, dsp = c0, lawn[1], lawn[2], lawn[3]
     for layer_out, fac in ((forest, attr('forest')), (mud, attr('mud'))):
-        for i, cur in enumerate((col, nrm, rgh)):
+        for i, cur in enumerate((col, nrm, rgh, dsp)):
             _, f, a, bb, res = _mix_rgb(N, Lk)
             Lk.new(fac, f)
             Lk.new(cur, a)
@@ -1111,11 +1175,18 @@ def ground_material():
                 col = res
             elif i == 1:
                 nrm = res
-            else:
+            elif i == 2:
                 rgh = res
+            else:
+                dsp = res
     nm = N.new('ShaderNodeNormalMap')
     Lk.new(nrm, nm.inputs['Color'])
-    Lk.new(nm.outputs[0], b.inputs['Normal'])
+    relief = N.new('ShaderNodeBump')
+    relief.inputs['Distance'].default_value = .04
+    relief.inputs['Strength'].default_value = .8
+    Lk.new(dsp, relief.inputs['Height'])
+    Lk.new(nm.outputs[0], relief.inputs['Normal'])
+    Lk.new(relief.outputs[0], b.inputs['Normal'])
     sep = N.new('ShaderNodeSeparateColor')
     Lk.new(rgh, sep.inputs[0])
     sg = N.new('ShaderNodeGroup')
@@ -1147,16 +1218,75 @@ def grid_mesh(name, x0, x1, z0, z1, step, height, coll, mat):
     return ob, nx, nz
 
 
+def mountain_material():
+    """Forest floor on gentle slopes, bare rock where erosion has cut the mountain steep."""
+    from scene_kit import TEX, _mix_rgb, image, snow_group
+    mat = bpy.data.materials.new('Mountain')
+    mat.use_nodes = True
+    N, Lk = mat.node_tree.nodes, mat.node_tree.links
+    for n in list(N):
+        N.remove(n)
+    out, b = N.new('ShaderNodeOutputMaterial'), N.new('ShaderNodeBsdfPrincipled')
+    Lk.new(b.outputs[0], out.inputs['Surface'])
+    tc, geo = N.new('ShaderNodeTexCoord'), N.new('ShaderNodeNewGeometry')
+    cols, nors = [], []
+    for folder, size, tint in (('forrest_ground_01', 14., (.34, .46, .27)), ('rock_face_03', 22., (.52, .62, .74))):
+        mp = N.new('ShaderNodeMapping')
+        mp.inputs['Scale'].default_value = (1 / size,) * 3
+        Lk.new(tc.outputs['Object'], mp.inputs['Vector'])
+        got = []
+        for kind, col in (('diffuse', True), ('nor_gl', False)):
+            t = N.new('ShaderNodeTexImage')
+            t.image = image(glob.glob(os.path.join(TEX, folder, kind + '.*'))[0], col)
+            t.projection, t.projection_blend = 'BOX', .3
+            Lk.new(mp.outputs[0], t.inputs['Vector'])
+            got.append(t.outputs[0])
+        _, f, a, c, res = _mix_rgb(N, Lk, 'MULTIPLY')
+        f.default_value = 1
+        Lk.new(got[0], a)
+        c.default_value = (*tint, 1)
+        cols.append(res)
+        nors.append(got[1])
+    sep = N.new('ShaderNodeSeparateXYZ')
+    Lk.new(geo.outputs['Normal'], sep.inputs[0])
+    steep = N.new('ShaderNodeMapRange')
+    steep.interpolation_type = 'SMOOTHSTEP'
+    steep.inputs[1].default_value, steep.inputs[2].default_value = .84, .66
+    Lk.new(sep.outputs[2], steep.inputs[0])
+    _, f, a, c, col = _mix_rgb(N, Lk)
+    Lk.new(steep.outputs[0], f)
+    Lk.new(cols[0], a)
+    Lk.new(cols[1], c)
+    _, f, a, c, nor = _mix_rgb(N, Lk)
+    Lk.new(steep.outputs[0], f)
+    Lk.new(nors[0], a)
+    Lk.new(nors[1], c)
+    nm = N.new('ShaderNodeNormalMap')
+    Lk.new(nor, nm.inputs['Color'])
+    Lk.new(nm.outputs[0], b.inputs['Normal'])
+    sg = N.new('ShaderNodeGroup')
+    sg.node_tree = snow_group(False)
+    Lk.new(col, sg.inputs['Color'])
+    sg.inputs['Roughness'].default_value = .9
+    Lk.new(sg.outputs['Color'], b.inputs['Base Color'])
+    Lk.new(sg.outputs['Roughness'], b.inputs['Roughness'])
+    return mat
+
+
 def mountains(coll):
-    from scene_kit import pbr
     peaks = [(-125, -30, 65, 64, 53), (-25, -5, 115, 66, 62), (82, -18, 80, 62, 50), (170, -36, 48, 54, 44)]
 
-    def mh(x, z):
-        e = sum(h * math.exp(-(((x - px) / sx) ** 2 + ((z - pz) / sz) ** 2)) for px, pz, h, sx, sz in peaks)
-        edge = max(0, 1 - (abs(z) / 110) ** 4) * max(0, 1 - (abs(x) / 265) ** 6)
-        return max(-.2, (e + sin(x * .11 + z * .14) * 4 + sin(x * .27 - z * .19) * 2 + abs(perlin(x * .03, z * .03, 8)) * 9 * min(1, e / 40)) * edge)
-    mat = pbr('Mountain', 'forest_ground_04', 25., color=(.42, .5, .4), vary=0, snow='open')
-    grid_mesh('Mountains', -265, 265, -110, 110, 2.5, lambda x, z: mh(x, z) - 1, coll, mat)[0].location = bl(0, 0, -265)
+    from erosion import Sampler, carve, gullies
+    step = 1.25
+    xs, zs = np.arange(-265, 265 + step, step), np.arange(-110, 110 + step, step)
+    X, Z = np.meshgrid(xs, zs)
+    e = sum(h * np.exp(-(((X - px) / sx) ** 2 + ((Z - pz) / sz) ** 2)) for px, pz, h, sx, sz in peaks)
+    rough = np.array([[perlin(x * .018, z * .018, 8) * 16 + perlin(x * .05, z * .05, 3) * 6 for x in xs] for z in zs])
+    e = e + rough * np.minimum(1, e / 40)
+    e = carve(gullies(e, step, 44, .1, 5), step, 7, .06)  # gullies first, then water along the drainage lines
+    edge = np.maximum(0, 1 - (np.abs(Z) / 110) ** 4) * np.maximum(0, 1 - (np.abs(X) / 265) ** 6)
+    mh = Sampler(np.maximum(-.2, e * edge), -265, -110, step)
+    grid_mesh('Mountains', -265, 265, -110, 110, step, lambda x, z: mh(x, z) - 1, coll, mountain_material())[0].location = bl(0, 0, -265)
     return mh
 
 
@@ -1196,11 +1326,53 @@ def grey_down(objs, sat, val):
             nt.links.new(hs.outputs[0], bsdf.inputs['Base Color'])
 
 
+def turf_patches(assets):
+    """Six half-metre pieces of meadow, each put together from about two hundred small tufts, clover and weeds."""
+    import bmesh
+    from scene_kit import let_light_through, load_asset
+    parts = collection('Turf parts', assets)
+    kinds = [(load_asset('grass_bermuda_01', [f'grass_bermuda_01_{k}_{v}' for k in ('small', 'medium') for v in 'abcdef'], parts), 150, 1.5),
+             (load_asset('grass_bermuda_01', [f'grass_bermuda_01_seedling_{v}' for v in 'abcd'], parts), 3, 1.1),
+             (load_asset('grass_medium_01', [f'grass_medium_01_{k}_{v}_LOD1' for k in ('tiny', 'small') for v in 'abcdef'], parts), 26, 1.3),
+             (load_asset('shrub_sorrel_01', [f'shrub_sorrel_01_{v}' for v in 'cdef'], parts), 9, 1.1),
+             (load_asset('weed_plant_02', [f'weed_plant_02_{v}_LOD2' for v in 'abcde'], parts), 2, 1.)]
+    let_light_through([o for objs, _, _ in kinds for o in objs])
+    out = collection('Turf', assets)
+    mats = []
+    for objs, _, _ in kinds:
+        for m in {m for o in objs for m in o.data.materials}:
+            if m not in mats:
+                mats.append(m)
+    for k in range(6):
+        bm = bmesh.new()
+        for objs, count, size in kinds:
+            for _ in range(count if objs else 0):
+                o = rng.choice(objs)
+                me = o.data.copy()
+                me.uv_layers[0].name = 'UVMap'
+                slot = mats.index(o.data.materials[0])
+                me.polygons.foreach_set('material_index', [slot] * len(me.polygons))
+                a, rr = rng.random() * TAU, math.sqrt(rng.random()) * .3
+                s_ = size * (.7 + rng.random() * .6)
+                me.transform(Matrix.Translation((cos(a) * rr, sin(a) * rr, 0)) @ Matrix.Rotation(rng.random() * TAU, 4, 'Z')
+                             @ Matrix.Rotation((rng.random() - .5) * .5, 4, 'X') @ Matrix.Scale(s_, 4))
+                bm.from_mesh(me)
+                bpy.data.meshes.remove(me)
+        me = bpy.data.meshes.new(f'Turf {k}')
+        bm.to_mesh(me)
+        bm.free()
+        for m in mats:
+            me.materials.append(m)
+        out.objects.link(bpy.data.objects.new(f'Turf {k}', me))
+    return out
+
+
 def plant_vegetation(B, L):
-    from scene_kit import load_asset, asset_names
+    from scene_kit import load_asset, asset_names, let_light_through
     arch = [o for o in collection('Architecture').objects if o.type == 'MESH']
     water_objs = list(collection('Water').objects)
     land = collection('Landscape')
+    erode_ground(arch, L)
     ground = ground_material()
     inner, nx, nz = grid_mesh('Ground', -92, 150, -112, 92, .5, carved_y, land, ground)
     # The coarse far ground sinks well below the detailed ground wherever they overlap, so it never covers the water.
@@ -1294,13 +1466,15 @@ def plant_vegetation(B, L):
     fern = lib('Fern', 'fern_02', [f'fern_02_{v}' for v in 'abcd'])
     shrub = lib('Shrub', 'shrub_02', [f'shrub_02_{v}_LOD0' for v in 'abcd'])
     small = lib('Small plant', 'shrub_04', [f'shrub_04_{v}_LOD0' for v in 'abcd'])
+    let_light_through(grass_objs)
+    turf_c = turf_patches(assets)
     flower = lib('Flower', 'dandelion_01', [f'dandelion_01_{v}_LOD1' for v in 'abcde'])
     rock_names = [n for n in asset_names('rock_moss_set_01') if 'rock0' in n] + [n for n in asset_names('rock_moss_set_02') if 'rock0' in n]
     rock_c = collection('Rocks', assets)
     rocks = load_asset('rock_moss_set_01', [n for n in rock_names if n.startswith('rock_moss_set_01')], rock_c) + load_asset('rock_moss_set_02', [n for n in rock_names if n.startswith('rock_moss_set_02')], rock_c)
     add_snow_to_asset_materials(rocks)
-    stone = lib('Stone', 'stone_01', ['stone_01_LOD0'])
-    grey_down(stone[1], .15, .55)  # scanned stone is sandy; sauna stones are dark peridotite
+    stone = lib('Stone', 'namaqualand_stones_01', [f'namaqualand_stones_01_{v}_LOD1' for v in 'abcde'])
+    grey_down(stone[1], .2, .5)  # scanned stone is reddish; sauna stones are dark peridotite
     stump = lib('Stump', 'tree_stump_01', ['tree_stump_01'])
     branch = lib('Branches', 'dry_branches_medium_01', [f'dry_branches_medium_01_{v}' for v in 'abc'])
 
@@ -1388,7 +1562,11 @@ def plant_vegetation(B, L):
             return
         tall = perlin(x * .08, z * .08, 6) * .5 + .5
         v = rng.randrange(len(grass_objs))
-        sc = (1. + tall * 1.25) * (.85 + rng.random() * .3)
+        _, idx, dist = pkd.find((x, z, 0))
+        side = smooth(.2, 2.6, dist - path_kd_pts[idx][2] / 2)  # mown shorter along the paths
+        if rng.random() > .25 + .75 * tall * side:
+            return
+        sc = (.45 + tall * .75 * side) * (.8 + rng.random() * .4)
         grass.append((x, ground_y(x, z) + .01, z, rng.random() * TAU, sc, v))
     for hx, hz, hr in hot:
         for _ in range(int(hr * hr * math.pi * 26)):
@@ -1407,6 +1585,18 @@ def plant_vegetation(B, L):
             continue
         flowers.append((x, ground_y(x, z), z, rng.random() * TAU, 1.2 + rng.random() * .6, rng.randrange(5)))
     scatter('Grass', grass_c, grass, summer)
+    turf = []
+    for n, cx, cz, rad in [(210000, 0, 0, 78), (14000, 101, -70, 42)] + [(int(hr * hr * 22), hx, hz, hr) for hx, hz, hr in hot]:
+        for _ in range(n):
+            a, rr = rng.random() * TAU, math.sqrt(rng.random()) * rad
+            x, z = cx + cos(a) * rr, cz + sin(a) * rr
+            if in_water(x, z, -.2) or occupied(x, z, .14):
+                continue
+            if cx == 0 and cz == 0 and z < 12 and rr > 55 + perlin(x * .05, z * .05, 3) * 6 and rng.random() > .3:
+                continue
+            turf.append((x, ground_y(x, z) - .005, z, rng.random() * TAU, .75 + rng.random() * .5 + perlin(x * .12, z * .12, 1) * .3, rng.randrange(6)))
+    scatter('Turf', turf_c, turf, summer)
+    print('turf patches', len(turf))
     scatter('Flowers', flower[0], flowers, summer)
     print('grass instances', len(grass), 'firs', len(firs_n) + len(firs_m), 'far', len(far))
     # Forest edge: ferns, shrubs, stumps, fallen branches and mossy rocks.
@@ -1436,7 +1626,7 @@ def plant_vegetation(B, L):
     scatter('Shrubs', shrub[0], shrubs, veg)
     rocks_pts = [(x, y, z, rng.random() * TAU, s / 1.3, rng.randrange(len(rocks))) for (x, y, z), s in L['boulders']]
     scatter('Rocks', rock_c, rocks_pts, veg)
-    scatter('Sauna stones', stone[0], [(x, y, z, rng.random() * TAU, s, 0, rng.random() * 3) for (x, y, z), s in L['stones']], veg)
+    scatter('Sauna stones', stone[0], [(x, y, z, rng.random() * TAU, s / .05 if s < .2 else s * 1.4, rng.randrange(5), rng.random() * 3) for (x, y, z), s in L['stones']], veg)
     scatter('Reeds', grass_c, [(x, y, z, rng.random() * TAU, (1.5, 1.5, s), rng.choice(tall_idx)) for (x, y, z), s in L['reeds']], veg)
     scatter('Roof plants', small[0], [(x, y, z, rng.random() * TAU, s, rng.randrange(4)) for (x, y, z), s in L['roof_plants']], veg)
     scatter('Herb beds', small[0], [(x, y, z, rng.random() * TAU, s, rng.randrange(4)) for (x, y, z), s in L['herb_plants'] + L['small_plants']], veg)

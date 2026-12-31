@@ -290,7 +290,8 @@ class Builder:
             uv.data.foreach_set('uv', [c for fu in P['uv'] for corner in fu for c in corner])
             tint = me.attributes.new('tint', 'FLOAT', 'CORNER')
             tint.data.foreach_set('value', [t for f, t in zip(P['f'], P['t']) for _ in f])
-            me.polygons.foreach_set('use_smooth', P['s'])
+            # Flat ends of cylinders (water surfaces, stone pads) must not blend their normals into the round side.
+            me.polygons.foreach_set('use_smooth', [s and len(f) <= 4 for s, f in zip(P['s'], P['f'])])
             me.materials.append(self.mats[mat])
             me.validate(clean_customdata=False)
             ob = bpy.data.objects.new(me.name, me)
@@ -431,6 +432,59 @@ def snow_group(use_sky):
     return g
 
 
+def weather_group():
+    """Erosion noise for built surfaces: ridged noise stretched along gravity, so rain leaves streaks on walls and mottling on tops.
+
+    Outputs: Dirt (0..1, where grime and wear collect) and Height (fine relief for bump).
+    """
+    g = bpy.data.node_groups.get('ErosionNoise')
+    if g:
+        return g
+    g = bpy.data.node_groups.new('ErosionNoise', 'ShaderNodeTree')
+    for n in ('Dirt', 'Height'):
+        g.interface.new_socket(n, in_out='OUTPUT', socket_type='NodeSocketFloat')
+    N, L = g.nodes, g.links
+    go = N.new('NodeGroupOutput')
+    geo = N.new('ShaderNodeNewGeometry')
+    warp = N.new('ShaderNodeTexNoise')  # bends the streaks a little, as runoff does
+    warp.inputs['Scale'].default_value = 1.7
+    warp.inputs['Detail'].default_value = 3
+    L.new(geo.outputs['Position'], warp.inputs['Vector'])
+    push = N.new('ShaderNodeVectorMath')
+    push.operation = 'MULTIPLY_ADD'
+    L.new(warp.outputs['Color'], push.inputs[0])
+    push.inputs[1].default_value = (.25, .25, .1)
+    L.new(geo.outputs['Position'], push.inputs[2])
+
+    def ridged(scale, size, detail):
+        mp = N.new('ShaderNodeMapping')
+        mp.inputs['Scale'].default_value = scale
+        L.new(push.outputs[0], mp.inputs['Vector'])
+        t = N.new('ShaderNodeTexNoise')
+        t.noise_type = 'RIDGED_MULTIFRACTAL'
+        t.inputs['Scale'].default_value = size
+        t.inputs['Detail'].default_value = detail
+        L.new(mp.outputs[0], t.inputs['Vector'])
+        return t.outputs[0]
+    streak, mottle = ridged((1, 1, .09), 7., 5), ridged((1, 1, 1), 2.2, 7)
+    mix = N.new('ShaderNodeMath')
+    mix.operation = 'MULTIPLY_ADD'
+    L.new(streak, mix.inputs[0])
+    mix.inputs[1].default_value = .6
+    half = N.new('ShaderNodeMath')
+    half.operation = 'MULTIPLY'
+    L.new(mottle, half.inputs[0])
+    half.inputs[1].default_value = .4
+    L.new(half.outputs[0], mix.inputs[2])
+    mr = N.new('ShaderNodeMapRange')
+    mr.interpolation_type = 'SMOOTHSTEP'
+    mr.inputs[1].default_value, mr.inputs[2].default_value = .25, 1.1
+    L.new(mix.outputs[0], mr.inputs[0])
+    L.new(mr.outputs[0], go.inputs['Dirt'])
+    L.new(mix.outputs[0], go.inputs['Height'])
+    return g
+
+
 def image(path, color=True):
     img = bpy.data.images.load(path, check_existing=True)
     if not color:
@@ -439,8 +493,13 @@ def image(path, color=True):
 
 
 def pbr(name, tex=None, size=1., color=(1, 1, 1), value=1., sat=1., hue=.5, rough_add=0., rough=None, metallic=0.,
-        normal=1., vary=.12, rot=0., snow='top', emission=None, sheen=0., coord='UV', spec=.5, flat_color=None, brick=None):
-    """Principled material from a Poly Haven texture set, with per-board tint variation and optional snow."""
+        normal=1., vary=.12, rot=0., snow='top', emission=None, sheen=0., coord='UV', spec=.5, flat_color=None, brick=None,
+        weather=0., dirt=(.42, .38, .33), relief=.0, bevel=0., grain=0.):
+    """Principled material from a Poly Haven texture set, with per-board tint variation and optional snow.
+
+    weather: strength of the erosion noise (streaks, wear); relief: depth in metres of the displacement map used as bump;
+    bevel: rounded edge radius in metres; grain: size of the fabric or plaster relief on untextured materials.
+    """
     mat = bpy.data.materials.new(name)
     nt, N, L = _nodes(mat)
     out = N.new('ShaderNodeOutputMaterial')
@@ -450,7 +509,7 @@ def pbr(name, tex=None, size=1., color=(1, 1, 1), value=1., sat=1., hue=.5, roug
     bsdf.inputs['Specular IOR Level'].default_value = spec
     if sheen:
         bsdf.inputs['Sheen Weight'].default_value = sheen
-    col_out, rough_out = None, None
+    col_out, rough_out, normal_out = None, None, None
     if tex:
         folder = os.path.join(TEX, tex)
         tc = N.new('ShaderNodeTexCoord')
@@ -508,7 +567,22 @@ def pbr(name, tex=None, size=1., color=(1, 1, 1), value=1., sat=1., hue=.5, roug
             nmap = N.new('ShaderNodeNormalMap')
             nmap.inputs['Strength'].default_value = normal
             L.new(nm.outputs[0], nmap.inputs['Color'])
-            L.new(nmap.outputs[0], bsdf.inputs['Normal'])
+            normal_out = nmap.outputs[0]
+        ao, disp = tx('ao', False), tx('displacement', False)
+        if ao:  # shade in the pores and joints
+            _, fa, aa, ba, ma = _mix_rgb(N, L, 'MULTIPLY')
+            fa.default_value = .7
+            L.new(col_out, aa)
+            L.new(ao.outputs[0], ba)
+            col_out = ma
+        if disp and relief:
+            bp = N.new('ShaderNodeBump')
+            bp.inputs['Distance'].default_value = relief
+            bp.inputs['Strength'].default_value = .8
+            L.new(disp.outputs[0], bp.inputs['Height'])
+            if normal_out:
+                L.new(normal_out, bp.inputs['Normal'])
+            normal_out = bp.outputs[0]
     if col_out is None:
         rgb = N.new('ShaderNodeRGB')
         rgb.outputs[0].default_value = (*(flat_color or color), 1)
@@ -532,6 +606,52 @@ def pbr(name, tex=None, size=1., color=(1, 1, 1), value=1., sat=1., hue=.5, roug
         L.new(at.outputs['Fac'], hm.inputs[0])
         L.new(hm.outputs[0], hv.inputs['Hue'])
         col_out = hv.outputs[0]
+    if grain:
+        tc2 = N.new('ShaderNodeTexCoord')
+        gn = N.new('ShaderNodeTexNoise')
+        gn.inputs['Scale'].default_value = 1 / grain
+        gn.inputs['Detail'].default_value = 3
+        L.new(tc2.outputs['UV'], gn.inputs['Vector'])
+        gb = N.new('ShaderNodeBump')
+        gb.inputs['Distance'].default_value = grain * .6
+        gb.inputs['Strength'].default_value = .7
+        L.new(gn.outputs['Fac'], gb.inputs['Height'])
+        normal_out = gb.outputs[0]
+    if weather:
+        wg = N.new('ShaderNodeGroup')
+        wg.node_tree = weather_group()
+        amt = N.new('ShaderNodeMath')
+        amt.operation = 'MULTIPLY'
+        amt.inputs[1].default_value = weather
+        L.new(wg.outputs['Dirt'], amt.inputs[0])
+        _, fw, aw, bw, mw = _mix_rgb(N, L, 'MULTIPLY')
+        L.new(amt.outputs[0], fw)
+        L.new(col_out, aw)
+        bw.default_value = (*dirt, 1)
+        col_out = mw
+        rw = N.new('ShaderNodeMath')
+        rw.operation = 'MULTIPLY_ADD'
+        rw.use_clamp = True
+        L.new(amt.outputs[0], rw.inputs[0])
+        rw.inputs[1].default_value = .3
+        L.new(rough_out, rw.inputs[2])
+        rough_out = rw.outputs[0]
+        bw2 = N.new('ShaderNodeBump')
+        bw2.inputs['Distance'].default_value = .0015
+        bw2.inputs['Strength'].default_value = weather
+        L.new(wg.outputs['Height'], bw2.inputs['Height'])
+        if normal_out:
+            L.new(normal_out, bw2.inputs['Normal'])
+        normal_out = bw2.outputs[0]
+    if bevel:  # real boards have slightly rounded edges that catch the light
+        bv = N.new('ShaderNodeBevel')
+        bv.samples = 3
+        bv.inputs['Radius'].default_value = bevel
+        if normal_out:
+            L.new(normal_out, bv.inputs['Normal'])
+        normal_out = bv.outputs[0]
+    if normal_out:
+        L.new(normal_out, bsdf.inputs['Normal'])
     if snow:
         sg = N.new('ShaderNodeGroup')
         sg.node_tree = snow_group(snow == 'top')
@@ -630,8 +750,8 @@ def water(name, absorb, density, rough=.02, wave=1.):
     tc = N.new('ShaderNodeTexCoord')
     nz = N.new('ShaderNodeTexNoise')
     nz.noise_dimensions = '4D'
-    nz.inputs['Scale'].default_value = 1.4
-    nz.inputs['Detail'].default_value = 4
+    nz.inputs['Scale'].default_value = 3.2
+    nz.inputs['Detail'].default_value = 5
     nz.name = 'Ripples'
     L.new(tc.outputs['Object'], nz.inputs['Vector'])
     bump = N.new('ShaderNodeBump')
@@ -649,17 +769,18 @@ def water(name, absorb, density, rough=.02, wave=1.):
 def make_materials():
     M = {}
     # Timber: light spruce cladding and benches, silver-weathered decking, charred accents.
-    M['wood'] = pbr('Timber', 'plywood', 1.2, color=(1., .9, .76), value=1., rot=math.pi / 2, vary=.14, normal=.6)
-    M['deck'] = pbr('Decking', 'kitchen_wood', 1.5, color=(1., .95, .88), rot=math.pi / 2, vary=.16, normal=.8)
-    M['charred'] = pbr('Charred timber', 'fine_grained_wood', 1.2, color=(.28, .27, .26), value=.55, rot=math.pi / 2, vary=.05, rough_add=.1)
-    M['steel'] = pbr('Dark steel', 'metal_plate', 1.2, color=(.2, .21, .21), metallic=.7, rough_add=.05, vary=0)
+    M['wood'] = pbr('Timber', 'Wood049', 1.3, color=(1., .91, .74), value=1.1, sat=.9, vary=.2, normal=1., relief=.0015, weather=.45, bevel=.004)
+    M['saunaWood'] = pbr('Aspen lining', 'Wood094', 1.1, color=(1., .92, .83), value=.95, sat=.9, vary=.13, normal=1., relief=.001, bevel=.004, snow=None)
+    M['deck'] = pbr('Decking', 'Wood062', 1.4, color=(1., .93, .85), value=1.35, vary=.22, normal=1., relief=.002, weather=.4, bevel=.005)
+    M['charred'] = pbr('Charred timber', 'Wood051', 1.2, color=(.5, .5, .5), vary=.1, normal=1.2, relief=.0015, weather=.2, bevel=.004)
+    M['steel'] = pbr('Dark steel', None, color=(.045, .045, .047), metallic=.6, rough=.5, vary=0, weather=.25, bevel=.003)
     M['chrome'] = pbr('Chrome', None, color=(.8, .82, .83), metallic=1., rough=.14, vary=0, snow=None)
-    M['metalRoof'] = pbr('Roof steel', 'metal_plate', 2., color=(.16, .17, .17), metallic=.55, vary=0)
+    M['metalRoof'] = pbr('Roof steel', None, color=(.06, .063, .066), metallic=.5, rough=.42, vary=0, weather=.4, bevel=.004)
     M['glass'] = glass('Glass')
     M['clinicGlass'] = glass('Clinic glass', tint=(.7, .82, .84))
-    M['linen'] = pbr('Linen', None, color=(.8, .76, .67), rough=.9, sheen=.4, vary=.03)
+    M['linen'] = pbr('Linen', 'Fabric086', .3, color=(.74, .69, .59), rough=.95, sheen=.3, vary=.03, relief=.001)
     for i, c in enumerate([(.47, .54, .45), (.72, .62, .44), (.88, .86, .81), (.22, .24, .23)]):
-        M[f'towel{i}'] = pbr(f'Towel {i}', None, color=c, rough=1., sheen=.8, vary=.04)
+        M[f'towel{i}'] = pbr(f'Towel {i}', 'Fabric086', .22, color=c, rough=1., sheen=.5, vary=.04, normal=1.4, relief=.004, bevel=.018)
     M['led'] = pbr('LED strip', None, color=(1, .85, .6), rough=.4, vary=0, snow=None, emission=((1, .72, .38), 30))
     M['lampGlow'] = pbr('Lamp glow', None, color=(1, .9, .72), rough=.4, vary=0, snow=None, emission=((1, .78, .5), 25))
     M['fire'] = pbr('Embers', None, color=(1, .4, .1), rough=.8, vary=0, snow=None, emission=((1, .38, .08), 60))
@@ -667,7 +788,7 @@ def make_materials():
                     emission=((1, .52, .26), 3))
     M['sedum'] = pbr('Sedum', 'leafy_grass', 1.2, color=(.72, .78, .5), sat=.9, vary=.0)
     M['shingle'] = pbr('Shingles', 'kitchen_wood', .6, color=(.78, .74, .68), vary=.25, normal=1.2, brick=(.18, .25))
-    M['clinicStone'] = pbr('Limestone', 'large_sandstone_blocks_01', 3., color=(1., .98, .93), sat=.35, value=1.15, vary=.04)
+    M['clinicStone'] = pbr('Limestone', 'large_sandstone_blocks_01', 3., color=(1., .98, .93), sat=.35, value=1.15, vary=.04, weather=.4)
     M['corten'] = pbr('Corten', 'metal_plate', .8, color=(.55, .27, .12), metallic=.3, rough_add=.25, vary=.05)
     M['copper'] = pbr('Copper', None, color=(.85, .45, .28), metallic=1., rough=.3, vary=0)
     M['ceramic'] = pbr('Ceramic', None, color=(.2, .22, .23), rough=.35, vary=.05)
@@ -679,20 +800,21 @@ def make_materials():
     M['lining'] = pbr('Tub lining', None, color=(.08, .2, .19), rough=.25, vary=0, snow=None)
     M['lampShade'] = pbr('Lamp shade', None, color=(.12, .13, .13), metallic=.6, rough=.45, vary=0, snow=None)
     M['panel'] = pbr('Solar panel', None, color=(.03, .05, .1), metallic=.3, rough=.12, vary=0)
-    M['concrete'] = pbr('Concrete', 'concrete_floor_02', 2., color=(.9, .9, .88), vary=.06)
+    M['concrete'] = pbr('Concrete', 'concrete_floor_02', 2., color=(.9, .9, .88), vary=.06, weather=.6, bevel=.008)
     M['soil'] = pbr('Soil', 'brown_mud_leaves_01', 1., color=(.7, .6, .5), vary=0)
     M['mud'] = pbr('Stream bank', 'brown_mud_leaves_01', 2., vary=0)
-    M['gravel'] = pbr('Gravel', 'gravel_floor_02', 1.5, color=(.8, .77, .72), vary=0, normal=1.2)
-    M['coping'] = pbr('Coping stone', 'granite_tile', 2.5, color=(1., .97, .9), sat=.5, vary=.08)
-    M['paving'] = pbr('Paving', 'granite_tile', 1.6, color=(.85, .86, .84), sat=.4, vary=.06)
+    M['gravel'] = pbr('Gravel', 'gravel_floor_03', 1.6, color=(1., .94, .85), value=1.7, sat=.7, vary=0, normal=1.2, relief=.012, weather=.35)
+    M['coping'] = pbr('Coping stone', 'rock_face_03', 1.8, color=(.94, .97, 1.), sat=.25, value=1.15, vary=.16, relief=.006, weather=.35, bevel=.015)
+    M['paving'] = pbr('Paving', 'granite_tile_03', 2.4, color=(1., .98, .94), sat=.35, value=1.7, vary=.06, relief=.004, weather=.45)
     M['saunaStone'] = pbr('Sauna stones', 'dry_river_pebbles', .4, color=(.5, .5, .48), vary=.2, snow=None)
-    M['rock'] = pbr('Rock', 'dry_river_pebbles', 1.5, color=(.7, .7, .66), vary=.1)
+    M['rock'] = pbr('Rock', 'mossy_rock', 1.8, vary=.1, relief=.02)
     M['barkLog'] = pbr('Log bark', 'pine_bark', .6, vary=.1)
     M['endgrain'] = end_grain()
     M['skin'] = pbr('Figure', None, color=(.8, .78, .74), rough=.55, vary=0, snow=None)
     for i, c in enumerate([(.9, .88, .84), (.5, .57, .48), (.68, .6, .45)]):
         M[f'robe{i}'] = pbr(f'Robe {i}', None, color=c, rough=1., sheen=.7, vary=0, snow=None)
-    M['poolWater'] = water('Pool water', (.62, .9, .88), .45)
+    M['poolBed'] = pbr('Pool bed', 'ganges_river_pebbles', 1.4, color=(1., 1., .95), value=1.5, sat=.7, vary=0, relief=.02, snow=None)
+    M['poolWater'] = water('Pool water', (.42, .78, .72), .7, rough=.0, wave=1.5)
     M['pondWater'] = water('Pond water', (.3, .33, .22), 3.)
     M['streamWater'] = water('Stream water', (.36, .4, .27), 2.5, wave=1.6)
     M['ice'] = pbr('Ice', None, color=(.82, .9, .94), rough=.12, vary=0, snow='open')
@@ -756,6 +878,43 @@ def add_snow_to_asset_materials(objects):
                 sg.inputs['Roughness'].default_value = bsdf.inputs['Roughness'].default_value
             nt.links.new(sg.outputs['Color'], bsdf.inputs['Base Color'])
             nt.links.new(sg.outputs['Roughness'], bsdf.inputs['Roughness'])
+
+
+def let_light_through(objects, share=.45, value=1.6, sat=.95):
+    """Grass blades are thin: part of the light passes through them. Without it a meadow turns nearly black in its own shade."""
+    done = set()
+    for o in objects:
+        for m in o.data.materials:
+            if not m or m.name in done or not m.use_nodes:
+                continue
+            done.add(m.name)
+            N, L = m.node_tree.nodes, m.node_tree.links
+            bsdf = next((n for n in N if n.type == 'BSDF_PRINCIPLED'), None)
+            out = next((n for n in N if n.type == 'OUTPUT_MATERIAL' and n.is_active_output), None)
+            base = next((l for l in L if bsdf and l.to_socket == bsdf.inputs['Base Color']), None)
+            if not base or not out:
+                continue
+            hs = N.new('ShaderNodeHueSaturation')
+            hs.inputs['Value'].default_value, hs.inputs['Saturation'].default_value = value, sat
+            L.new(base.from_socket, hs.inputs['Color'])
+            L.new(hs.outputs[0], bsdf.inputs['Base Color'])
+            tr, mix = N.new('ShaderNodeBsdfTranslucent'), N.new('ShaderNodeMixShader')
+            L.new(hs.outputs[0], tr.inputs['Color'])
+            mix.inputs[0].default_value = share
+            L.new(bsdf.outputs[0], mix.inputs[1])
+            L.new(tr.outputs[0], mix.inputs[2])
+            final = mix.outputs[0]
+            alpha = next((l for l in L if l.to_socket == bsdf.inputs['Alpha']), None)
+            if alpha:  # keep the cut-out shape for both halves
+                src = alpha.from_socket
+                L.remove(alpha)
+                bsdf.inputs['Alpha'].default_value = 1
+                hole, cut = N.new('ShaderNodeBsdfTransparent'), N.new('ShaderNodeMixShader')
+                L.new(src, cut.inputs[0])
+                L.new(hole.outputs[0], cut.inputs[1])
+                L.new(final, cut.inputs[2])
+                final = cut.outputs[0]
+            L.new(final, out.inputs['Surface'])
 
 
 def scatter(name, source_coll, points, coll):
@@ -858,26 +1017,26 @@ def setup_render():
     s = bpy.context.scene
     s.render.engine = 'CYCLES'
     use_gpu()
-    s.cycles.samples = 128
+    s.cycles.samples = 512
     s.render.use_persistent_data = True  # keep the scene on the GPU between shots
     s.cycles.use_adaptive_sampling = True
-    s.cycles.adaptive_threshold = .02
+    s.cycles.adaptive_threshold = .012
     s.cycles.use_denoising = True
     s.cycles.denoiser = 'OPENIMAGEDENOISE'
     s.cycles.max_bounces = 10
-    s.cycles.diffuse_bounces = 3
+    s.cycles.diffuse_bounces = 5
     s.cycles.glossy_bounces = 3
     s.cycles.transmission_bounces = 8
     s.cycles.transparent_max_bounces = 48  # stacked needle and leaf cards
     s.cycles.volume_bounces = 1
     s.cycles.caustics_reflective = False
     s.cycles.caustics_refractive = False
-    s.cycles.blur_glossy = 1.
+    s.cycles.blur_glossy = .5
     s.render.resolution_x, s.render.resolution_y = 1920, 1080
     s.render.film_transparent = False
     s.view_settings.view_transform = 'AgX'
     try:
-        s.view_settings.look = 'AgX - Medium High Contrast'
+        s.view_settings.look = 'AgX - Base Contrast'
     except TypeError:
         pass
     s.render.image_settings.file_format = 'PNG'

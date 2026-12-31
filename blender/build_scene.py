@@ -6,7 +6,7 @@ the light comes from real sky images.
 
 Run:   blender -b -P blender/build_scene.py
 Needs: python3 blender/fetch_assets.py  (downloads the Poly Haven assets first)
-Writes ~/dev/longevityclinic-blender-assets/sauna.blend
+Writes ~/dev/longevityclinic-blender-assets/sauna_photoreal.blend
 """
 import bpy
 import glob
@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scene_kit import *  # noqa: F401,F403  geometry builder, materials, placement helpers
 import scene_parts
 
-OUT = os.path.join(ASSETS, 'sauna.blend')
+OUT = os.path.join(ASSETS, 'sauna_photoreal.blend')
 
 
 def main():
