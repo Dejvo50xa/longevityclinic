@@ -72,7 +72,7 @@ def apply_mode(dusk=False, winter=False, name=None):
     set_control('NightLevel', M['night'])
     set_control('SnowAmount', M['snow'])
     for ob in bpy.data.collections['Night lights'].objects:
-        ob.data.energy = ob['day'] + (ob['dusk'] - ob['day']) * M['night']
+        ob.data.energy = (ob['day'] + (ob['dusk'] - ob['day']) * M['night']) * M.get('lamps', 1)
     winter = M['snow'] > 0
     for cname, show in (('SummerOnly', not winter), ('WinterOnly', winter)):
         c = bpy.data.collections.get(cname)
@@ -136,7 +136,7 @@ TOUR = [((10, 30, 72), (0, 0, 22)), ((3.5, 3, 45), (-6, 1.5, 34)), ((.6, 1.9, 25
 DUSK_TAIL = 150  # the last frames are also rendered at dusk and cross-faded in, so the film ends in the evening
 
 
-def render_video(fps=25, seconds=44, engine='EEVEE', res=(1920, 1080), frames=None, mode='day', folder='tour_frames'):
+def render_video(fps=25, seconds=44, engine='EEVEE', res=(1920, 1080), frames=None, mode='day', folder='tour_frames', tail=False):
     """Animate a camera along TOUR, render PNG frames (resumable), then encode an MP4 with Blender's own encoder."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from scene_kit import Curve, bl
@@ -200,7 +200,7 @@ def render_video(fps=25, seconds=44, engine='EEVEE', res=(1920, 1080), frames=No
     frames_dir = os.path.join(OUT, folder)
     os.makedirs(frames_dir, exist_ok=True)
     scene.render.image_settings.file_format = 'PNG'
-    if mode != 'day':  # the evening version only covers the tail
+    if tail:  # the evening version only covers the tail
         frames = [f for f in (frames or range(1, n + 1)) if f > n - DUSK_TAIL]
     for f in frames or range(1, n + 1):
         path = os.path.join(frames_dir, f'{f:04d}.png')
@@ -281,7 +281,7 @@ def main(argv):
             frames = range(int(a), int(b) + 1)
         res = (1280, 720) if quick else (1920, 1080)
         render_video(engine='EEVEE' if '--eevee' in args else 'CYCLES', res=res, frames=frames)
-        render_video(engine='CYCLES', res=res, frames=frames, mode='dusk', folder='tour_frames_dusk')
+        render_video(engine='CYCLES', res=res, frames=frames, mode='dusk', folder='tour_frames_dusk', tail=True)
     elif args and args[0] == 'encode':
         encode_video(**(dict(path=WEB_VIDEO, bitrate=6500) if '--web' in args else {}))
 

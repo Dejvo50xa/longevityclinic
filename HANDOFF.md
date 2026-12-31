@@ -117,7 +117,7 @@ v `index.html` — jinak se strukturovaná data rozejdou s obsahem.
 V heru je vpravo `.hero-figure` (svislý výřez, odkaz do 3D), v sekcích Regenerace,
 Prostředí a Den jsou mřížky `.shots` s komponentou `Shot` (`.shot-wide` přes celou šířku).
 Poměr stran drží CSS, obrázky mají `loading="lazy"`. Každý popisek a `alt` říká, že jde
-o vizualizaci — areál ještě nestojí. Soubory vyrábí `blender/web_images.sh`.
+o vizualizaci — areál ještě nestojí. Soubory vyrábí `blender/web_images.sh`; galerii a 360° fotky na stránce sauny `blender/web_photoreal.sh`.
 
 Sekce (`id` pro kotvy, v tomhle pořadí):
 `filozofie` · `diagnostika` · `regenerace` · `fyzioterapie` · `masaze` ·
