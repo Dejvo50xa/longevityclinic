@@ -143,7 +143,7 @@ function RenderGallery({onClose}){
   <figure>{r.video?<video key="v" src={base+'flythrough.mp4'} poster={base+'video-poster.webp'} controls playsInline preload="none"/>:<img key={r.src} src={base+r.src+'.webp'} alt={r.title}/>}
    <figcaption><button aria-label="Předchozí" onClick={()=>go(-1)}>←</button><div><h2>{r.title}</h2><p>{r.text}</p></div><button aria-label="Další" onClick={()=>go(1)}>→</button></figcaption></figure>
   <nav aria-label="Výběr vizualizace">{RENDERS.map((x,n)=><button key={x.src} aria-pressed={n===i} aria-label={x.title} onClick={()=>setI(n)}><img src={base+(x.video?'video-poster':x.src+'-thumb')+'.webp'} alt="" loading="lazy"/>{x.video&&<span>▶</span>}</button>)}</nav>
-  <small>Ilustrativní vizualizace konceptu. Postavy: MakeHuman (CC0), plavky: balíčky MakeHuman „Underwear 03“ a „Pants 03“ (CC-BY). Krajina a textury: Poly Haven (CC0).</small>
+  <small>Ilustrativní vizualizace konceptu. Postavy: MakeHuman (CC0), plavky: balíčky MakeHuman „Underwear 03“ a „Pants 03“ (CC-BY). Krajina a textury: Poly Haven a ambientCG (CC0).</small>
  </div>
 }
 
