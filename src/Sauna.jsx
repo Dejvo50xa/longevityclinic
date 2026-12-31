@@ -117,9 +117,9 @@ const SNOWFALL_V=`uniform float uTime,uScale;varying float vA;void main(){vec3 b
 const SNOWFALL_F='uniform float uLight;varying float vA;void main(){float a=smoothstep(.5,.1,length(gl_PointCoord-.5))*vA*.9;gl_FragColor=vec4(vec3(uLight),a);}'
 // Light presets: sun position in degrees, sky scattering, lights, haze and exposure for each time of day and season.
 const MODES={
- day:{elev:26,az:-58,sky:[3.2,1.9,.0035,.8],sun:['#ffd3a0',5.2],hemi:['#cfd8dc','#4a4630',.12],env:.5,fog:['#a9b2b0',.0011],exposure:.8,clouds:[1.5,.44,'#ffffff'],night:0,smoke:1.25,body:1},
+ day:{elev:26,az:-58,sky:[3.2,1.9,.0035,.8],sun:['#ffd3a0',5.2],hemi:['#cfd8dc','#4a4630',.12],env:.5,fog:['#a9b2b0',.0011],exposure:1.02,clouds:[1.5,.44,'#ffffff'],night:0,smoke:1.25,body:1},
  dusk:{elev:3.5,az:-100,sky:[6,2.8,.006,.92],sun:['#ff8f55',1.5],hemi:['#7f86a0','#2b2622',.15],env:.75,fog:['#6f7382',.0014],exposure:1.9,clouds:[.8,.46,'#ffb08a'],night:1,smoke:.4,body:.35},
- winterDay:{elev:14,az:-40,sky:[10,1.1,.008,.78],sun:['#fff0dc',3.4],hemi:['#dde7ef','#b9bec6',.3],env:.7,fog:['#c3ccd2',.0018],exposure:.72,clouds:[1.7,.34,'#ffffff'],night:0,smoke:1.2,body:.9},
+ winterDay:{elev:14,az:-40,sky:[10,1.1,.008,.78],sun:['#fff0dc',3.4],hemi:['#dde7ef','#b9bec6',.3],env:.7,fog:['#c3ccd2',.0018],exposure:.84,clouds:[1.7,.34,'#ffffff'],night:0,smoke:1.2,body:.9},
  winterDusk:{elev:3,az:-100,sky:[7,2.4,.006,.9],sun:['#ff9c6e',1.],hemi:['#7483aa','#5a5f6c',.22],env:.5,fog:['#7a8193',.0017],exposure:1.4,clouds:[.75,.38,'#ffb08a'],night:1,smoke:.45,body:.35}
 }
 
